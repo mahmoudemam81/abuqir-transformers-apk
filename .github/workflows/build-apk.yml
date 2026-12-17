@@ -1,0 +1,75 @@
+name: Build AbuQir Transformers APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Extract ZIP project
+        run: |
+          ZIP_FILE=$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)
+          if [ -z "$ZIP_FILE" ]; then
+            echo 'Project ZIP not found'
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/abuqir-project"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/abuqir-project"
+          PACKAGE_JSON=$(find "$RUNNER_TEMP/abuqir-project" -name package.json -type f -print -quit)
+          if [ -z "$PACKAGE_JSON" ]; then
+            echo 'package.json not found'
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$PACKAGE_JSON")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          cd "$PROJECT_DIR"
+          npm install
+
+      - name: Create and sync Android project
+        run: |
+          cd "$PROJECT_DIR"
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Apply custom launcher icons
+        run: |
+          if [ -d "$PROJECT_DIR/android-icons/res" ]; then
+            mkdir -p "$PROJECT_DIR/android/app/src/main/res"
+            cp -R "$PROJECT_DIR/android-icons/res/." "$PROJECT_DIR/android/app/src/main/res/"
+          fi
+
+      - name: Build Debug APK
+        run: |
+          cd "$PROJECT_DIR/android"
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/AbuQir-Transformers.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AbuQir-Transformers-APK
+          path: AbuQir-Transformers.apk
+          if-no-files-found: error
