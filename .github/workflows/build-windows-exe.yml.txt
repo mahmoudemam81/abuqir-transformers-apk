@@ -1,0 +1,321 @@
+name: Build Windows EXE (Win7-11 All Arch)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - gemini-updates
+
+jobs:
+  build-portable-launcher:
+    name: Build Portable Go Launcher (x86 - Win7+)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.20 (last Go with Win7/8 support)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.20'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Pillow
+        run: python -m pip install --upgrade pip pillow
+
+      - name: Extract archive and prepare assets
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "AbuQir_Gemini_Updated.zip")) {
+            throw "AbuQir_Gemini_Updated.zip not found in repository root."
+          }
+          New-Item -ItemType Directory -Force -Path build-go | Out-Null
+          Expand-Archive -Path "AbuQir_Gemini_Updated.zip" -DestinationPath "extracted-go" -Force
+
+          $wwwSrc = Get-ChildItem -Path "extracted-go" -Recurse -Directory -Filter "www" | Select-Object -First 1
+          if (-not $wwwSrc) {
+            throw "Could not find www/ directory inside AbuQir_Gemini_Updated.zip"
+          }
+          Copy-Item -Path $wwwSrc.FullName -Destination "build-go\www" -Recurse -Force
+
+          $iconPath = Get-ChildItem -Path "extracted-go" -Recurse -File | Where-Object { $_.FullName -match "resources\\icon\.png$" } | Select-Object -First 1
+          if (-not $iconPath) {
+            $iconPath = Get-Item "build-go\www\icon-512.png" -ErrorAction SilentlyContinue
+          }
+          if ($iconPath) {
+            python -c "from PIL import Image; img = Image.open(r'$($iconPath.FullName)').convert('RGBA'); img.save(r'build-go\app.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          } else {
+            Write-Warning "No icon found at resources/icon.png or www/icon-512.png"
+          }
+
+      - name: Generate Go launcher
+        shell: pwsh
+        working-directory: build-go
+        run: |
+          @'
+          package main
+
+          import (
+          	"embed"
+          	"fmt"
+          	"io/fs"
+          	"net"
+          	"net/http"
+          	"os"
+          	"os/exec"
+          	"path/filepath"
+          	"time"
+          )
+
+          //go:embed all:www
+          var webFS embed.FS
+
+          func findAppBrowser() string {
+          	candidates := []string{
+          		filepath.Join(os.Getenv("ProgramFiles"), "Google", "Chrome", "Application", "chrome.exe"),
+          		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Google", "Chrome", "Application", "chrome.exe"),
+          		filepath.Join(os.Getenv("LocalAppData"), "Google", "Chrome", "Application", "chrome.exe"),
+          		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft", "Edge", "Application", "msedge.exe"),
+          		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
+          		filepath.Join(os.Getenv("ProgramFiles"), "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+          	}
+          	for _, p := range candidates {
+          		if p != "" {
+          			if _, err := os.Stat(p); err == nil {
+          				return p
+          			}
+          		}
+          	}
+          	return ""
+          }
+
+          func main() {
+          	sub, err := fs.Sub(webFS, "www")
+          	if err != nil {
+          		return
+          	}
+
+          	ln, err := net.Listen("tcp", "127.0.0.1:0")
+          	if err != nil {
+          		return
+          	}
+          	defer ln.Close()
+
+          	url := fmt.Sprintf("http://%s/", ln.Addr().String())
+          	fileServer := http.FileServer(http.FS(sub))
+          	server := &http.Server{Handler: fileServer}
+
+          	go func() {
+          		_ = server.Serve(ln)
+          	}()
+
+          	browser := findAppBrowser()
+          	var cmd *exec.Cmd
+          	if browser != "" {
+          		cmd = exec.Command(browser, "--app="+url, "--window-size=1280,800")
+          	} else {
+          		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+          	}
+
+          	if err := cmd.Start(); err == nil {
+          		_ = cmd.Wait()
+          	} else {
+          		time.Sleep(10 * time.Minute)
+          	}
+          }
+          '@ | Set-Content -Path "main.go" -Encoding UTF8
+
+          go mod init abuqir-launcher
+
+      - name: Embed icon with rsrc and build x86 EXE
+        shell: pwsh
+        working-directory: build-go
+        run: |
+          go install github.com/akavel/rsrc@v0.10.2
+          $rsrcExe = Join-Path (go env GOPATH) "bin\rsrc.exe"
+          if ((Test-Path "app.ico") -and (Test-Path $rsrcExe)) {
+            & $rsrcExe -arch 386 -ico app.ico -o rsrc_windows_386.syso
+          }
+          $env:GOOS = "windows"
+          $env:GOARCH = "386"
+          $env:CGO_ENABLED = "0"
+          go build -ldflags="-H windowsgui -s -w" -o "..\AbuQir-Transformers-Portable-x86.exe" .
+
+      - name: Upload portable launcher artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: abuqir-transformers-portable-launcher-x86
+          path: AbuQir-Transformers-Portable-x86.exe
+
+  build-electron22-win7:
+    name: Build Electron 22 Standalone (ia32 - Win7+)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 18
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Pillow
+        run: python -m pip install --upgrade pip pillow
+
+      - name: Extract archive and prepare Electron app
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "AbuQir_Gemini_Updated.zip")) {
+            throw "AbuQir_Gemini_Updated.zip not found in repository root."
+          }
+          New-Item -ItemType Directory -Force -Path build-electron | Out-Null
+          Expand-Archive -Path "AbuQir_Gemini_Updated.zip" -DestinationPath "extracted-electron" -Force
+
+          $wwwSrc = Get-ChildItem -Path "extracted-electron" -Recurse -Directory -Filter "www" | Select-Object -First 1
+          if (-not $wwwSrc) {
+            throw "Could not find www/ directory inside AbuQir_Gemini_Updated.zip"
+          }
+          Copy-Item -Path $wwwSrc.FullName -Destination "build-electron\www" -Recurse -Force
+
+          $iconPath = Get-ChildItem -Path "extracted-electron" -Recurse -File | Where-Object { $_.FullName -match "resources\\icon\.png$" } | Select-Object -First 1
+          if (-not $iconPath) {
+            $iconPath = Get-Item "build-electron\www\icon-512.png" -ErrorAction SilentlyContinue
+          }
+          if ($iconPath) {
+            python -c "from PIL import Image; img = Image.open(r'$($iconPath.FullName)').convert('RGBA'); img.save(r'build-electron\app.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          } else {
+            Write-Warning "No icon found at resources/icon.png or www/icon-512.png"
+          }
+
+      - name: Create main.js and package.json
+        shell: pwsh
+        working-directory: build-electron
+        run: |
+          @'
+          const { app, BrowserWindow } = require('electron');
+          const http = require('http');
+          const fs = require('fs');
+          const path = require('path');
+
+          const MIME = {
+            '.html': 'text/html; charset=utf-8',
+            '.js': 'application/javascript; charset=utf-8',
+            '.css': 'text/css; charset=utf-8',
+            '.json': 'application/json; charset=utf-8',
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.svg': 'image/svg+xml',
+            '.ico': 'image/x-icon',
+            '.woff': 'font/woff',
+            '.woff2': 'font/woff2',
+            '.ttf': 'font/ttf',
+            '.webmanifest': 'application/manifest+json'
+          };
+
+          let server;
+          const wwwDir = path.join(__dirname, 'www');
+
+          function startServer() {
+            return new Promise((resolve) => {
+              server = http.createServer((req, res) => {
+                const reqPath = (req.url || '/').split('?')[0];
+                let filePath = path.join(wwwDir, reqPath === '/' ? 'index.html' : reqPath);
+                if (!filePath.startsWith(wwwDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+                  filePath = path.join(wwwDir, 'index.html');
+                }
+                const ext = path.extname(filePath).toLowerCase();
+                res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+                fs.createReadStream(filePath).pipe(res);
+              });
+              server.listen(0, '127.0.0.1', () => {
+                resolve(`http://127.0.0.1:${server.address().port}/`);
+              });
+            });
+          }
+
+          async function createWindow() {
+            const url = await startServer();
+            const win = new BrowserWindow({
+              width: 1280,
+              height: 800,
+              autoHideMenuBar: true,
+              icon: path.join(__dirname, 'app.ico'),
+              webPreferences: {
+                contextIsolation: true,
+                nodeIntegration: false
+              }
+            });
+            await win.loadURL(url);
+          }
+
+          app.whenReady().then(createWindow);
+          app.on('window-all-closed', () => {
+            if (server) server.close();
+            if (process.platform !== 'darwin') app.quit();
+          });
+          '@ | Set-Content -Path "main.js" -Encoding UTF8
+
+          @'
+          {
+            "name": "abuqir-transformers",
+            "version": "1.0.0",
+            "description": "AbuQir Transformers Desktop App (Win7-11)",
+            "main": "main.js",
+            "scripts": {
+              "dist": "electron-builder --win portable --ia32"
+            },
+            "devDependencies": {
+              "electron": "22.3.27",
+              "electron-builder": "^24.13.3"
+            },
+            "build": {
+              "appId": "com.abuqir.transformers",
+              "productName": "AbuQir-Transformers",
+              "files": [
+                "main.js",
+                "www/**/*",
+                "app.ico",
+                "package.json"
+              ],
+              "win": {
+                "target": [
+                  {
+                    "target": "portable",
+                    "arch": ["ia32"]
+                  }
+                ],
+                "icon": "app.ico"
+              },
+              "portable": {
+                "artifactName": "AbuQir-Transformers-Electron22-Win7-ia32.exe"
+              }
+            }
+          }
+          '@ | Set-Content -Path "package.json" -Encoding UTF8
+
+      - name: Install dependencies and build Electron portable exe
+        shell: pwsh
+        working-directory: build-electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm install
+          npx electron-builder --win portable --ia32
+
+      - name: Upload Electron 22 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: abuqir-transformers-electron22-win7-ia32
+          path: build-electron/dist/*.exe
