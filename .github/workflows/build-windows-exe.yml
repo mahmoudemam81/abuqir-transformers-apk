@@ -28,30 +28,75 @@ jobs:
       - name: Install Pillow
         run: python -m pip install --upgrade pip pillow
 
-      - name: Extract archive and prepare assets
+      - name: Extract archive (Windows-safe rename aux -> aux_tx) and prepare assets
         shell: pwsh
         run: |
-          if (-not (Test-Path "AbuQir_Gemini_Updated.zip")) {
-            throw "AbuQir_Gemini_Updated.zip not found in repository root."
-          }
-          New-Item -ItemType Directory -Force -Path build-go | Out-Null
-          Expand-Archive -Path "AbuQir_Gemini_Updated.zip" -DestinationPath "extracted-go" -Force
+          @'
+          import os, zipfile
+          from PIL import Image
 
-          $wwwSrc = Get-ChildItem -Path "extracted-go" -Recurse -Directory -Filter "www" | Select-Object -First 1
-          if (-not $wwwSrc) {
-            throw "Could not find www/ directory inside AbuQir_Gemini_Updated.zip"
-          }
-          Copy-Item -Path $wwwSrc.FullName -Destination "build-go\www" -Recurse -Force
+          zip_path = "AbuQir_Gemini_Updated.zip"
+          if not os.path.exists(zip_path):
+              raise FileNotFoundError("AbuQir_Gemini_Updated.zip not found in repository root.")
 
-          $iconPath = Get-ChildItem -Path "extracted-go" -Recurse -File | Where-Object { $_.FullName -match "resources\\icon\.png$" } | Select-Object -First 1
-          if (-not $iconPath) {
-            $iconPath = Get-Item "build-go\www\icon-512.png" -ErrorAction SilentlyContinue
-          }
-          if ($iconPath) {
-            python -c "from PIL import Image; img = Image.open(r'$($iconPath.FullName)').convert('RGBA'); img.save(r'build-go\app.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
-          } else {
-            Write-Warning "No icon found at resources/icon.png or www/icon-512.png"
-          }
+          out_www = os.path.join("build-go", "www")
+          os.makedirs(out_www, exist_ok=True)
+          icon_bytes = None
+
+          with zipfile.ZipFile(zip_path, "r") as z:
+              names = z.namelist()
+              www_prefix = None
+              for n in names:
+                  if "/www/" in n:
+                      www_prefix = n.split("/www/")[0] + "/www/"
+                      break
+                  if n.startswith("www/"):
+                      www_prefix = "www/"
+                      break
+              if not www_prefix:
+                  raise RuntimeError("Could not find www/ directory inside AbuQir_Gemini_Updated.zip")
+
+              for info in z.infolist():
+                  if info.is_dir():
+                      continue
+                  name = info.filename.replace("\\", "/")
+                  if name.endswith("resources/icon.png"):
+                      icon_bytes = z.read(info.filename)
+                  if not name.startswith(www_prefix):
+                      continue
+                  rel = name[len(www_prefix):]
+                  if not rel:
+                      continue
+                  # Windows reserves "aux" and "aux.*" as device names (especially Win7)
+                  rel = rel.replace("assets/sheets/aux/", "assets/sheets/aux_tx/")
+                  if rel == "apps/aux.html":
+                      rel = "apps/aux_tx.html"
+                  data = z.read(info.filename)
+                  if rel.endswith((".html", ".js", ".json")):
+                      text = data.decode("utf-8", errors="ignore")
+                      text = text.replace("sheets/aux/", "sheets/aux_tx/").replace("aux.html", "aux_tx.html")
+                      data = text.encode("utf-8")
+                  dest = os.path.join(out_www, *rel.split("/"))
+                  os.makedirs(os.path.dirname(dest), exist_ok=True)
+                  with open(dest, "wb") as f:
+                      f.write(data)
+
+          os.makedirs("build-go", exist_ok=True)
+          ico_src = None
+          if icon_bytes:
+              ico_src = os.path.join("build-go", "icon_src.png")
+              with open(ico_src, "wb") as f:
+                  f.write(icon_bytes)
+          elif os.path.exists(os.path.join(out_www, "icon-512.png")):
+              ico_src = os.path.join(out_www, "icon-512.png")
+
+          if ico_src:
+              img = Image.open(ico_src).convert("RGBA")
+              img.save(os.path.join("build-go", "app.ico"), format="ICO",
+                       sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
+          print("Extracted build-go/www successfully with Windows-safe names.")
+          '@ | Set-Content -Path "extract_go.py" -Encoding UTF8
+          python extract_go.py
 
       - name: Generate Go launcher
         shell: pwsh
@@ -173,30 +218,75 @@ jobs:
       - name: Install Pillow
         run: python -m pip install --upgrade pip pillow
 
-      - name: Extract archive and prepare Electron app
+      - name: Extract archive (Windows-safe rename aux -> aux_tx) and prepare Electron app
         shell: pwsh
         run: |
-          if (-not (Test-Path "AbuQir_Gemini_Updated.zip")) {
-            throw "AbuQir_Gemini_Updated.zip not found in repository root."
-          }
-          New-Item -ItemType Directory -Force -Path build-electron | Out-Null
-          Expand-Archive -Path "AbuQir_Gemini_Updated.zip" -DestinationPath "extracted-electron" -Force
+          @'
+          import os, zipfile
+          from PIL import Image
 
-          $wwwSrc = Get-ChildItem -Path "extracted-electron" -Recurse -Directory -Filter "www" | Select-Object -First 1
-          if (-not $wwwSrc) {
-            throw "Could not find www/ directory inside AbuQir_Gemini_Updated.zip"
-          }
-          Copy-Item -Path $wwwSrc.FullName -Destination "build-electron\www" -Recurse -Force
+          zip_path = "AbuQir_Gemini_Updated.zip"
+          if not os.path.exists(zip_path):
+              raise FileNotFoundError("AbuQir_Gemini_Updated.zip not found in repository root.")
 
-          $iconPath = Get-ChildItem -Path "extracted-electron" -Recurse -File | Where-Object { $_.FullName -match "resources\\icon\.png$" } | Select-Object -First 1
-          if (-not $iconPath) {
-            $iconPath = Get-Item "build-electron\www\icon-512.png" -ErrorAction SilentlyContinue
-          }
-          if ($iconPath) {
-            python -c "from PIL import Image; img = Image.open(r'$($iconPath.FullName)').convert('RGBA'); img.save(r'build-electron\app.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
-          } else {
-            Write-Warning "No icon found at resources/icon.png or www/icon-512.png"
-          }
+          out_www = os.path.join("build-electron", "www")
+          os.makedirs(out_www, exist_ok=True)
+          icon_bytes = None
+
+          with zipfile.ZipFile(zip_path, "r") as z:
+              names = z.namelist()
+              www_prefix = None
+              for n in names:
+                  if "/www/" in n:
+                      www_prefix = n.split("/www/")[0] + "/www/"
+                      break
+                  if n.startswith("www/"):
+                      www_prefix = "www/"
+                      break
+              if not www_prefix:
+                  raise RuntimeError("Could not find www/ directory inside AbuQir_Gemini_Updated.zip")
+
+              for info in z.infolist():
+                  if info.is_dir():
+                      continue
+                  name = info.filename.replace("\\", "/")
+                  if name.endswith("resources/icon.png"):
+                      icon_bytes = z.read(info.filename)
+                  if not name.startswith(www_prefix):
+                      continue
+                  rel = name[len(www_prefix):]
+                  if not rel:
+                      continue
+                  # Windows reserves "aux" and "aux.*" as device names (especially Win7)
+                  rel = rel.replace("assets/sheets/aux/", "assets/sheets/aux_tx/")
+                  if rel == "apps/aux.html":
+                      rel = "apps/aux_tx.html"
+                  data = z.read(info.filename)
+                  if rel.endswith((".html", ".js", ".json")):
+                      text = data.decode("utf-8", errors="ignore")
+                      text = text.replace("sheets/aux/", "sheets/aux_tx/").replace("aux.html", "aux_tx.html")
+                      data = text.encode("utf-8")
+                  dest = os.path.join(out_www, *rel.split("/"))
+                  os.makedirs(os.path.dirname(dest), exist_ok=True)
+                  with open(dest, "wb") as f:
+                      f.write(data)
+
+          os.makedirs("build-electron", exist_ok=True)
+          ico_src = None
+          if icon_bytes:
+              ico_src = os.path.join("build-electron", "icon_src.png")
+              with open(ico_src, "wb") as f:
+                  f.write(icon_bytes)
+          elif os.path.exists(os.path.join(out_www, "icon-512.png")):
+              ico_src = os.path.join(out_www, "icon-512.png")
+
+          if ico_src:
+              img = Image.open(ico_src).convert("RGBA")
+              img.save(os.path.join("build-electron", "app.ico"), format="ICO",
+                       sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
+          print("Extracted build-electron/www successfully with Windows-safe names.")
+          '@ | Set-Content -Path "extract_electron.py" -Encoding UTF8
+          python extract_electron.py
 
       - name: Create main.js and package.json
         shell: pwsh
