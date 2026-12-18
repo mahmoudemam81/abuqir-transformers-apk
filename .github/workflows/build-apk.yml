@@ -2,7 +2,7 @@ name: Build AbuQir Transformers APK
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, "Gemini updates"]
   workflow_dispatch:
 
 jobs:
@@ -25,9 +25,9 @@ jobs:
 
       - name: Extract ZIP project
         run: |
-          ZIP_FILE=$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)
-          if [ -z "$ZIP_FILE" ]; then
-            echo 'Project ZIP not found'
+          ZIP_FILE="./AbuQir_Gemini_Updated.zip"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo 'New project ZIP not found'
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/abuqir-project"
